@@ -18,7 +18,7 @@ This project implements a simple **relational database** for a library. It focus
 **Files**
 
 ```bash
-simple-library-db/
+sql-basics/
 ├── README.md
 └── sql/
     ├── schema.sql

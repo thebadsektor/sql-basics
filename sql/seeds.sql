@@ -38,3 +38,39 @@ SET is_available = FALSE
 WHERE book_id IN (
   SELECT book_id FROM Loans WHERE return_date IS NULL
 );
+
+-- DBMS (Query/ SQL Statements)
+-- CRUD (Create [INSERT], Read [SELECT], Update, Delete)
+-- INSERT Members
+-- INSERT Books
+-- INSERT Minimal Info (auto-increment, default)
+-- SELECT ALL Columns (Viewing)
+-- SELECT Specific Columns (Viewing)
+-- INSERT Loans
+-- Update Record
+-- SELECT Members with filter (WHERE)
+-- DELETE
+
+-- ON DELETE RESTRICT
+-- ON DELETE CASCADE
+-- ON UPDATE CASCADE
+
+-- INSERT Loan
+-- 1 member na walang loan
+-- 1 book na walang loan
+--- 1 book na naka loan
+
+--Borrow Transaction
+-- INSERT Loan record
+-- UPDATE availability of the book borrowed
+
+--Return Transaction
+-- Update loan record with a return date
+-- Update availability of the book returned
+
+-- Turn off foreign key checks
+-- TRUNCATE
+-- Turn on foreign key checks
+
+-- RUN SQL statements from SQL Scripts (.sql)
+

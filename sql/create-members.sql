@@ -1,0 +1,7 @@
+CREATE TABLE Members (
+  member_id INT AUTO_INCREMENT PRIMARY KEY,
+  first_name VARCHAR(100) NOT NULL,
+  last_name VARCHAR(100) NOT NULL,
+  email VARCHAR(255) UNIQUE NOT NULL,
+  join_date DATE NOT NULL
+);

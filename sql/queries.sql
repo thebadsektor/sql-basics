@@ -44,3 +44,9 @@ WHERE m.first_name = 'John'
 -- Description: Alters the Books table to include publisher information.
 ALTER TABLE Books
 ADD COLUMN publisher VARCHAR(100);
+
+
+SELECT Loans.loan_id, Members.first_name, Books.title, Loans.loan_date
+FROM Loans
+JOIN Members ON Loans.member_id = Members.member_id
+JOIN Books ON Loans.book_id = Books.book_id;

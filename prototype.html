@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Reliance Verification Tool</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        // --- Firebase Setup (Required Boilerplate) ---
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // IMPORTANT: Use the provided global variables
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db;
+        let auth;
+
+        if (firebaseConfig) {
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                setLogLevel('Debug');
+                console.log("Firebase initialized.");
+
+                // Sign in using custom token or anonymously
+                (async () => {
+                    try {
+                        if (initialAuthToken) {
+                            await signInWithCustomToken(auth, initialAuthToken);
+                            console.log("Signed in with custom token.");
+                        } else {
+                            await signInAnonymously(auth);
+                            console.log("Signed in anonymously.");
+                        }
+                    } catch (error) {
+                        console.error("Firebase Auth Error:", error);
+                    }
+                })();
+            } catch (error) {
+                console.error("Firebase Initialization Error:", error);
+            }
+        } else {
+            console.warn("Firebase config missing. Running without persistent storage.");
+        }
+        // --- End Firebase Setup ---
+
+        const API_KEY = ""; // Placeholder for Canvas environment
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${API_KEY}`;
+        const MAX_RETRIES = 5;
+
+        // The Prompt Recipe based on our conversation
+        const promptRecipes = {
+            'verbatim': {
+                title: "1. Detect Rote Output (Verbatim/Structure)",
+                prompt: "Scan the STUDENT ESSAY for any phrases longer than seven words that are verbatim matches to the GROUND TRUTH SOURCE content. Quote the essay text and the exact source text for any matches. Also, compare the essay's structure to the source's outline. Does the student strictly follow the source's order, or is the material re-ordered and synthesized?",
+            },
+            'hallucination': {
+                title: "2. Detect Unverified Hallucination/Flaw",
+                prompt: "Identify all factual claims, data points, or external references in the STUDENT ESSAY that are not present in the GROUND TRUTH SOURCE. Assess whether these external claims contradict or misrepresent the information found in the Ground Truth Source. Highlight any potential factual errors or 'hallucinations'.",
+            },
+            'voice': {
+                title: "3. Detect Style Inconsistency (Over-Dependence)",
+                prompt: "Analyze the writing style of the STUDENT ESSAY. Identify three distinct sentences or phrases that are significantly more verbose, sophisticated, or formal than the surrounding text, suggesting inserted AI-generated chunks. Then, assess if the essay fully addresses the higher-order thinking requirements (e.g., 'critique,' 'evaluate') or if it only summarizes the core content.",
+            }
+        };
+
+        // Utility for exponential backoff during API retries
+        const exponentialBackoffFetch = async (url, options, retries = 0) => {
+            try {
+                const response = await fetch(url, options);
+                if (!response.ok) {
+                    if (response.status === 429 && retries < MAX_RETRIES) {
+                        const delay = Math.pow(2, retries) * 1000;
+                        console.warn(`Rate limit hit. Retrying in ${delay / 1000}s...`);
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        return exponentialBackoffFetch(url, options, retries + 1);
+                    }
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                return response;
+            } catch (error) {
+                if (retries < MAX_RETRIES) {
+                    const delay = Math.pow(2, retries) * 1000;
+                    console.error(`Fetch failed, retrying in ${delay / 1000}s...`, error);
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    return exponentialBackoffFetch(url, options, retries + 1);
+                }
+                throw new Error("API call failed after multiple retries.");
+            }
+        };
+
+        const runAnalysis = async () => {
+            const groundTruth = document.getElementById('groundTruth').value.trim();
+            const studentEssay = document.getElementById('studentEssay').value.trim();
+            const promptKey = document.getElementById('promptSelect').value;
+            const outputDiv = document.getElementById('output');
+            const loadingIndicator = document.getElementById('loading');
+
+            if (!groundTruth || !studentEssay || !promptKey) {
+                outputDiv.innerHTML = '<div class="p-4 bg-red-100 text-red-700 rounded-lg">Please provide both texts and select an analysis type.</div>';
+                return;
+            }
+
+            loadingIndicator.classList.remove('hidden');
+            outputDiv.innerHTML = '';
+            
+            const selectedPrompt = promptRecipes[promptKey].prompt;
+
+            const fullPrompt = `
+                You are an academic verifier and critical thinking analyst. Your task is to systematically compare two texts: the original learning material (Ground Truth) and a student's closed-resource essay (Student Essay).
+
+                --- GROUND TRUTH SOURCE (Allowed Open Resource / Worksheet Content) ---
+                ${groundTruth}
+                --- STUDENT ESSAY (Closed-Resource Test) ---
+                ${studentEssay}
+                
+                --- ANALYSIS REQUEST ---
+                ${selectedPrompt}
+                
+                Based ONLY on the two texts provided above, perform the ANALYSIS REQUEST. Structure your output clearly with headings and use specific textual evidence from both documents to support your findings, noting line numbers or section names if available in the source texts. If a comparison cannot be fully made based on the provided texts, explain why.
+            `;
+
+            const payload = {
+                contents: [{ parts: [{ text: fullPrompt }] }],
+                systemInstruction: {
+                    parts: [{ text: "You are a professional academic assistant. Respond with detailed, well-structured findings based strictly on the provided documents." }]
+                },
+                config: {
+                    temperature: 0.1 // Keep the output analytical and less creative
+                }
+            };
+
+            try {
+                const response = await exponentialBackoffFetch(API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                
+                const result = await response.json();
+                const text = result.candidates?.[0]?.content?.parts?.[0]?.text || "Error: Could not retrieve analysis text from the model.";
+
+                // Format output nicely
+                outputDiv.innerHTML = `<h3 class="text-xl font-semibold mb-2 text-indigo-700">${promptRecipes[promptKey].title} - Results</h3><div class="p-4 bg-white border border-gray-200 rounded-lg whitespace-pre-wrap">${text}</div>`;
+
+            } catch (error) {
+                console.error("Analysis failed:", error);
+                outputDiv.innerHTML = `<div class="p-4 bg-red-100 text-red-700 rounded-lg">Failed to run analysis. Check console for error details.</div>`;
+            } finally {
+                loadingIndicator.classList.add('hidden');
+            }
+        };
+
+        window.onload = () => {
+            document.getElementById('runAnalysisButton').addEventListener('click', runAnalysis);
+
+            // Populate prompt options
+            const select = document.getElementById('promptSelect');
+            Object.keys(promptRecipes).forEach(key => {
+                const option = document.createElement('option');
+                option.value = key;
+                option.textContent = promptRecipes[key].title;
+                select.appendChild(option);
+            });
+        };
+    </script>
+    <style>
+        /* Custom scrollbar styling for textareas */
+        textarea::-webkit-scrollbar { width: 8px; }
+        textarea::-webkit-scrollbar-thumb { background-color: #A5B4FC; border-radius: 4px; }
+        textarea::-webkit-scrollbar-track { background-color: #F3F4F6; }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen p-4 sm:p-8 font-sans">
+
+    <div class="max-w-4xl mx-auto bg-white shadow-2xl rounded-xl p-6 md:p-10 border border-indigo-100">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-indigo-800 tracking-tight">
+                AI Over-Reliance Verification Tool
+            </h1>
+            <p class="mt-2 text-gray-500">Cross-reference closed-resource essays against open-resource materials using targeted LLM analysis.</p>
+        </header>
+
+        <!-- Input Section -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+            <!-- Ground Truth Source Input -->
+            <div>
+                <label for="groundTruth" class="block text-sm font-medium text-gray-700 mb-1">
+                    1. Ground Truth Source (Worksheet Content, Readings)
+                </label>
+                <textarea id="groundTruth" rows="10" placeholder="Paste the full text of the allowed, open-resource worksheet, readings, or notes here. This is what the student HAD access to." class="w-full p-3 border border-indigo-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500 text-sm transition"></textarea>
+                <p class="text-xs text-gray-400 mt-1">This grounds the AI's analysis.</p>
+            </div>
+
+            <!-- Student Essay Input -->
+            <div>
+                <label for="studentEssay" class="block text-sm font-medium text-gray-700 mb-1">
+                    2. Student Essay (Closed-Resource Test)
+                </label>
+                <textarea id="studentEssay" rows="10" placeholder="Paste the full text of the student's face-to-face essay here. This is the content to be verified." class="w-full p-3 border border-indigo-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500 text-sm transition"></textarea>
+                <p class="text-xs text-gray-400 mt-1">This is the output you are verifying.</p>
+            </div>
+        </div>
+
+        <!-- Analysis Configuration -->
+        <div class="flex flex-col sm:flex-row items-center justify-between bg-indigo-50 p-4 rounded-xl border border-indigo-200 shadow-md">
+            <div class="w-full sm:w-2/3 mb-4 sm:mb-0">
+                <label for="promptSelect" class="block text-sm font-bold text-indigo-800 mb-1">
+                    3. Select Verification Prompt
+                </label>
+                <select id="promptSelect" class="w-full p-2 border border-indigo-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500 bg-white">
+                    <option value="" disabled selected>Choose a targeted analysis...</option>
+                </select>
+            </div>
+            
+            <div class="w-full sm:w-1/3 sm:ml-4">
+                <button id="runAnalysisButton" class="w-full px-4 py-3 bg-indigo-600 text-white font-semibold rounded-lg shadow-lg hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-500 focus:ring-opacity-50 transition duration-150 ease-in-out flex items-center justify-center">
+                    Run Analysis
+                </button>
+            </div>
+        </div>
+
+        <!-- Loading Indicator -->
+        <div id="loading" class="hidden mt-8 flex items-center justify-center p-4 bg-yellow-100 text-yellow-700 rounded-lg border border-yellow-200">
+            <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-yellow-700" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            Analyzing documents. This may take a few moments...
+        </div>
+
+        <!-- Output Section -->
+        <div id="output" class="mt-8">
+            <div class="p-6 bg-gray-100 rounded-xl text-gray-500 text-center border-dashed border-2 border-gray-300">
+                Analysis results will appear here after execution.
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>
